@@ -39,7 +39,7 @@ MAX_PAGE_SIZE = 100
 DEFAULT_MAX_RESULTS = 100
 DEFAULT_MAX_PAGES = 50
 CACHE_VERSION = 2
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 RATE_LIMIT_STATE_FILENAME = ".request-rate-limit"
 USER_AGENT = f"yargitay-research-skill/{VERSION} (+public legal research client)"
 
@@ -215,7 +215,7 @@ class SharedRateLimiter:
 
 
 class UrlLibTransport:
-    """Small stateful HTTP transport with cookies, throttling, and bounded retry."""
+    """Small stateful HTTP transport with throttling, and bounded retry."""
 
     def __init__(
         self,
@@ -309,11 +309,18 @@ class UrlLibTransport:
                 error = exc
                 retry_after = None
             except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
+                reason = str(getattr(exc, "reason", exc))
+                if re.search(r"tunnel connection failed:\s*403\b", reason, re.I):
+                    raise YargitayError(
+                        "proxy_access_denied",
+                        "The network proxy denied access to bedesten.adalet.gov.tr.",
+                        details={"domain": "bedesten.adalet.gov.tr", "status": 403},
+                    ) from exc
                 error = YargitayError(
                     "network_error",
                     "Could not reach the official Ministry of Justice Bedesten service.",
                     retryable=True,
-                    details={"reason": str(getattr(exc, "reason", exc))},
+                    details={"reason": reason},
                 )
                 retry_after = None
 
@@ -485,6 +492,19 @@ class DocumentCache:
             return False
 
 
+def _chamber_name(value: str) -> str:
+    name = " ".join(value.split())
+    key = name.replace("İ", "i").replace("ı", "i").lower().replace("i\u0307", "i")
+    if key == "all":
+        return ""
+    match = re.fullmatch(r"(\d+)\.\s*(hukuk|ceza) dairesi", key)
+    if match:
+        return f"{match[1]}. {match[2].title()} Dairesi"
+    if key in ("ceza genel kurulu", "hukuk genel kurulu"):
+        return key.title()
+    return name
+
+
 @dataclass(frozen=True)
 class SearchCriteria:
     query: str = ""
@@ -501,7 +521,7 @@ class SearchCriteria:
     def validate(self) -> None:
         values = [
             self.query,
-            "" if self.chamber.strip().upper() == "ALL" else self.chamber,
+            _chamber_name(self.chamber),
             self.case_year,
             self.case_first,
             self.case_last,
@@ -551,8 +571,8 @@ class SearchCriteria:
         fields: dict[str, Any] = {"itemTypeList": ["YARGITAYKARARI"]}
         if self.query.strip():
             fields["phrase"] = self.query.strip()
-        if self.chamber.strip().upper() not in ("", "ALL"):
-            fields["birimAdi"] = self.chamber.strip()
+        if chamber := _chamber_name(self.chamber):
+            fields["birimAdi"] = chamber
         for prefix, year, first, last in (
             ("esasNo", self.case_year, self.case_first, self.case_last),
             ("kararNo", self.decision_year, self.decision_first, self.decision_last),
@@ -566,8 +586,8 @@ class SearchCriteria:
         return fields
 
     def matches(self, row: Mapping[str, Any]) -> bool:
-        if self.chamber.strip().upper() not in ("", "ALL"):
-            if (row["daire"] or "").casefold() != self.chamber.strip().casefold():
+        if chamber := _chamber_name(self.chamber):
+            if _chamber_name(row["daire"] or "").casefold() != chamber.casefold():
                 return False
         for key, year, first, last in (
             ("esas_no", self.case_year, self.case_first, self.case_last),
@@ -586,7 +606,7 @@ class SearchCriteria:
         return True
 
     def public_filters(self) -> dict[str, str]:
-        chamber = "" if self.chamber.strip().upper() == "ALL" else self.chamber
+        chamber = _chamber_name(self.chamber)
         return {
             key: value
             for key, value in {

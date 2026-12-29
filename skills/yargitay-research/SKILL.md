@@ -40,7 +40,9 @@ before producing an answer that cites or characterizes any decision.
 2. For a known citation, search by chamber and E./K. fields; for a legal issue,
    generate several independent queries using statutory, doctrinal, factual,
    procedural, and court-language variants.
-3. Run `search` for exploratory queries. Use bounded `search-all` only when a
+3. Use uppercase AND between required phrases. Adjacent quoted phrases may
+   match either term. Check the text before treating a candidate as relevant.
+   Run `search` for exploratory queries. Use bounded `search-all` only when a
    larger result set is justified.
 4. Deduplicate by document ID, rank likely relevance from metadata, then run
    `get` for every decision considered as authority.
@@ -62,10 +64,14 @@ All stdout is JSON.
 
 ```bash
 python scripts/yargitay.py health
-python scripts/yargitay.py search --query '"TCK 32" "akıl hastalığı"' --page 1 --page-size 20
-python scripts/yargitay.py search-all --query '"vesayet" "cezai sorumluluk"' --max-results 100
+python scripts/yargitay.py search --query '"TCK 32" AND "akıl hastalığı"' --page 1 --page-size 20
+python scripts/yargitay.py search-all --query '"vesayet" AND "cezai sorumluluk"' --max-results 100
 python scripts/yargitay.py get 873957200
 ```
+
+A proxy_access_denied error means the environment blocked the connection.
+Report the required HTTPS host bedesten.adalet.gov.tr. Never present an access
+failure as no matching decisions or attempt to bypass network policy.
 
 Use numeric IDs only from Bedesten YARGITAYKARARI results. The public Yargıtay
 portal uses separate UUIDs. Resolve these by chamber and E./K. if available.

@@ -104,6 +104,23 @@ class FakeClock:
 
 
 class SearchTests(unittest.TestCase):
+    def test_chamber_is_normalized_before_request_and_after_response(self) -> None:
+        for value in ("18. HUKUK DAİRESİ", "18.HUKUK DAIRESI", "18. hukuk dairesi"):
+            criteria = yargitay.SearchCriteria(chamber=value)
+            self.assertEqual(criteria.api_fields()["birimAdi"], "18. Hukuk Dairesi")
+            self.assertEqual(criteria.public_filters()["chamber"], "18. Hukuk Dairesi")
+            self.assertTrue(criteria.matches({"daire": "18. HUKUK DAİRESİ"}))
+            self.assertFalse(criteria.matches({"daire": "18. Ceza Dairesi"}))
+        self.assertEqual(yargitay._chamber_name("CEZA GENEL KURULU"), "Ceza Genel Kurulu")
+
+    def test_null_list_is_not_evidence_of_zero_matches(self) -> None:
+        transport = FakeTransport([{"data": {"emsalKararList": None, "total": 0}}])
+        with self.assertRaises(yargitay.YargitayError) as error:
+            yargitay.YargitayClient(transport).search(
+                yargitay.SearchCriteria(query="tapu"), page=1, page_size=1
+            )
+        self.assertEqual(error.exception.code, "schema_changed")
+
     def test_search_builds_official_payload_and_normalizes_result(self) -> None:
         transport = FakeTransport(
             [
@@ -394,6 +411,17 @@ class ErrorContractTests(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
+    def test_denied_proxy_tunnel_does_not_retry(self) -> None:
+        opener = FakeOpener(
+            [urllib.error.URLError(OSError("Tunnel connection failed: 403 Forbidden"))]
+        )
+        transport = yargitay.UrlLibTransport(yargitay.ClientConfig(), opener=opener)
+        with self.assertRaises(yargitay.YargitayError) as error:
+            transport.request_json("POST", yargitay.SEARCH_PATH)
+        self.assertEqual(error.exception.code, "proxy_access_denied")
+        self.assertFalse(error.exception.retryable)
+        self.assertEqual(opener.calls, 1)
+
     def test_429_uses_retry_after_then_succeeds(self) -> None:
         rate_limit = urllib.error.HTTPError(
             "https://example.test/search",

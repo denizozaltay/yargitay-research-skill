@@ -3,7 +3,7 @@
 Adalet Bakanlığı Bedesten servisindeki Yargıtay kararları üzerinde kapsamlı, iteratif ve doğrulanabilir
 içtihat araştırması yapmayı agent'a öğreten taşınabilir bir Agent Skill.
 
-Güncel istemci sürümü: **2.0.0**
+Güncel istemci sürümü: **2.0.1**
 
 Bu proje bir karar listesi veya hukuk yorumu servisi değildir. Skill araştırma
 stratejisini tanımlar; beraberindeki Python istemcisi yalnızca resmî kaynaktan
@@ -51,7 +51,19 @@ Skill şu kaynak politikasını uygular:
 ## Gereksinimler
 
 - Python 3.10 veya üzeri
-- İnternet erişimi
+- Kodun çalıştığı ortamdan https://bedesten.adalet.gov.tr adresine HTTPS erişimi
+
+### ChatGPT Web ve Claude Web
+
+Sohbette web araması açık olsa bile Python ortamının ağ izni ayrı olabilir.
+Kurulumu aynı oturumda health komutuyla sınayın. Claude'da Settings → Capabilities
+altında kod çalıştırma ve Allow network egress ayarlarını kontrol edin.
+Alan adı listesi varsa yalnız bedesten.adalet.gov.tr yeterlidir. Kurumsal
+hesaplarda bu ayarı yönetici belirleyebilir. proxy_access_denied, vekil
+sunucunun bağlantıyı engellediğini belirtir. Bu durumda arama gerçekleşmez.
+
+[Claude ağ ayarları](https://support.claude.com/en/articles/12111783-create-and-edit-files-with-claude)
+· [ChatGPT Work erişimi](https://help.openai.com/en/articles/20001275-agentic-tools-in-chatgpt)
 
 Harici Python paketi gerekmez. MCP, tarayıcı otomasyonu, veritabanı ve LLM API
 bağımlılığı yoktur.
@@ -61,13 +73,16 @@ bağımlılığı yoktur.
 ```bash
 cd skills/yargitay-research
 python scripts/yargitay.py health
-python scripts/yargitay.py search --query '"TCK 32" "akıl hastalığı"'
-python scripts/yargitay.py search-all --query '"vesayet" "cezai sorumluluk"' --max-results 100
+python scripts/yargitay.py search --query '"TCK 32" AND "akıl hastalığı"'
+python scripts/yargitay.py search-all --query '"vesayet" AND "cezai sorumluluk"' --max-results 100
 python scripts/yargitay.py search --chamber "18. Hukuk Dairesi" --case-year 2009 --case-first 575 --case-last 575 --decision-year 2009 --decision-first 1652 --decision-last 1652
 python scripts/yargitay.py get 873957200
 ```
 
-Arama; daire/kurul, Esas/Karar numarası aralıkları ve karar tarihi aralığıyla
+İki terim de gerekliyse aralarına büyük harflerle AND koyun. Yan yana
+tırnaklı ifadeler daha geniş sonuç verebilir. Eşleşmeyi tam metinde kontrol edin.
+
+Arama daire/kurul, Esas/Karar numarası aralıkları ve karar tarihi aralığıyla
 filtrelenebilir. Tüm seçenekler için:
 
 ```bash

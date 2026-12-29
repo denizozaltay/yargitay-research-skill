@@ -37,7 +37,9 @@ before producing an answer that cites or characterizes any decision.
 ## Workflow
 
 1. Frame the legal propositions and relevant factual distinctions.
-2. For a known citation, search by chamber and E./K. fields; for a legal issue,
+2. For a known chamber and E./K., run `verify --include-text`. Supply the
+   original numbers, date, numeric ID and literal quote when provided. Read
+   `status` and `verified` before relying on any result. For a legal issue,
    generate several independent queries using statutory, doctrinal, factual,
    procedural, and court-language variants.
 3. Use uppercase AND between required phrases. Adjacent quoted phrases may
@@ -45,7 +47,7 @@ before producing an answer that cites or characterizes any decision.
    Run `search` for exploratory queries. Use bounded `search-all` only when a
    larger result set is justified.
 4. Deduplicate by document ID, rank likely relevance from metadata, then run
-   `get` for every decision considered as authority.
+   `get` for each authority unless verify already returned the full text.
 5. Read the full texts. Extract the court's actual reasoning, material facts,
    disposition, cited precedents, and terminology.
 6. Search again using newly discovered terms and cited decisions. Stop when new
@@ -64,10 +66,16 @@ All stdout is JSON.
 
 ```bash
 python scripts/yargitay.py health
+python scripts/yargitay.py verify --chamber "3. Hukuk Dairesi" --esas 2024/186 --karar 2025/259 --include-text
 python scripts/yargitay.py search --query '"TCK 32" AND "akıl hastalığı"' --page 1 --page-size 20
 python scripts/yargitay.py search-all --query '"vesayet" AND "cezai sorumluluk"' --max-results 100
 python scripts/yargitay.py get 873957200
 ```
+
+`verify` checks identity and optional literal wording only. Read the full
+reasoning, identify the speaker and inspect the disposition before attributing
+any proposition to the court. Missing or ambiguous evidence must be reported.
+Never use a partial match as a corrected citation.
 
 A proxy_access_denied error means the environment blocked the connection.
 Report the required HTTPS host bedesten.adalet.gov.tr. Never present an access

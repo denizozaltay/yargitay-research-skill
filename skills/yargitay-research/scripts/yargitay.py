@@ -39,7 +39,7 @@ MAX_PAGE_SIZE = 100
 DEFAULT_MAX_RESULTS = 100
 DEFAULT_MAX_PAGES = 50
 CACHE_VERSION = 2
-VERSION = "2.0.1"
+VERSION = "2.1.0"
 RATE_LIMIT_STATE_FILENAME = ".request-rate-limit"
 USER_AGENT = f"yargitay-research-skill/{VERSION} (+public legal research client)"
 
@@ -645,10 +645,8 @@ class YargitayClient:
             raise YargitayError("probe_missing", "The reference decision was not found.")
         row = result["results"][0]
         doc = self.get_document(row["id"], refresh=True, persist=False)
-        if not all(
-            re.search(r"(?<!\d)" + re.escape(row[k]) + r"(?!\d)", doc["text"])
-            for k in ("esas_no", "karar_no")
-        ):
+        identity = _decision_identity(doc["text"])
+        if any(identity.get(k) != row[k] for k in ("daire", "esas_no", "karar_no")):
             raise YargitayError("probe_mismatch", "Decision text does not match search metadata.")
         return {
             "ok": True,
@@ -821,6 +819,197 @@ class YargitayClient:
         cache_written = persist and self.cache.put(document_id, result)
         result["cache"] = "miss" if cache_written else "disabled_or_write_failed"
         return result
+
+
+def _citation_fields(number: str, prefix: str) -> dict[str, str]:
+    pattern = r"([0-9]{4})/(?:[0-9]+-)?([0-9]+)" if prefix == "case" else r"([0-9]{4})/([0-9]+)"
+    match = re.fullmatch(pattern, number)
+    if not match or not int(match[1]) or len(match[2]) > 12 or int(match[2]) < 1:
+        raise YargitayError("invalid_arguments", f"Invalid {prefix} number.")
+    return {prefix + "_year": match[1], prefix + "_first": match[2], prefix + "_last": match[2]}
+
+
+def _decision_identity(text: str) -> dict[str, str | None]:
+    header = re.match(
+        r"^\s*(?:Yargıtay\s+)?(?:\(Kapatılan\)\s*)?"
+        r"(?P<daire>(?:\d+\.\s*(?:Ceza|Hukuk)\s+Dairesi|(?:Ceza|Hukuk)\s+Genel\s+Kurulu))"
+        r"\s+(?P<esas_no>\d{4}/(?:\d+-)?\d+)\s+E\.\s*,?\s*"
+        r"(?P<karar_no>\d{4}/\d+)\s+K\.",
+        text[:350],
+        re.I,
+    )
+    closing = re.search(
+        r"(?<!\d)(\d{1,2})[./](\d{1,2})[./](\d{4})\s+"
+        r"(?:tarihinde|gününde|günü)\s+[^.!?]{0,100}karar\s+verildi[.\s]*\Z",
+        text[-400:],
+        re.I,
+    )
+    day = None
+    if closing:
+        try:
+            day = datetime.strptime(".".join(closing.groups()), "%d.%m.%Y").strftime("%d.%m.%Y")
+        except ValueError:
+            pass
+    return {**(header.groupdict() if header else {}), "karar_tarihi": day}
+
+
+def _number_candidate(value: str | None, requested: str) -> bool:
+    if value == requested:
+        return True
+    return "-" in requested and value == re.sub(r"/\d+-", "/", requested)
+
+
+def verify(client: YargitayClient, args: argparse.Namespace) -> dict[str, Any]:
+    chamber = _chamber_name(args.chamber)
+    if not chamber or (
+        args.date is not None
+        and (not _date_to_iso(args.date) or not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", args.date))
+    ):
+        raise YargitayError(
+            "invalid_arguments", "Provide a chamber and a valid optional DD.MM.YYYY date."
+        )
+    if args.document_id is not None and not re.fullmatch(r"[0-9]+", args.document_id):
+        raise YargitayError("invalid_arguments", "Use a numeric Bedesten document ID.")
+    if args.quote is not None and not args.quote.strip():
+        raise YargitayError("invalid_arguments", "Quote cannot be empty.")
+    case = _citation_fields(args.esas, "case")
+    decision = _citation_fields(args.karar, "decision")
+    attempts = []
+    result: dict[str, Any] = {
+        "source": SOURCE,
+        "client_version": VERSION,
+        "scope": "citation_and_literal_quote",
+        "requested": {
+            "daire": args.chamber,
+            "esas_no": args.esas,
+            "karar_no": args.karar,
+            "karar_tarihi": args.date,
+            "document_id": args.document_id,
+        },
+        "searches": attempts,
+        "full_text_checked": False,
+    }
+
+    def finish(status: str, **details: Any) -> dict[str, Any]:
+        return {
+            **result,
+            **details,
+            "checked_at": _utc_now(),
+            "ok": status != "UNAVAILABLE",
+            "status": status,
+            "verified": status == "VERIFIED",
+        }
+
+    def lookup(label: str, **filters: str) -> list[dict[str, Any]]:
+        batch = client.search(SearchCriteria(**filters), page=1, page_size=MAX_PAGE_SIZE)
+        attempts.append(
+            {
+                "step": label,
+                "total": batch["total"],
+                "scanned": batch["scanned"],
+                "incomplete": batch["scanned"] < batch["total"],
+            }
+        )
+        if batch["total"] and (
+            not batch["results"]
+            or any(
+                not r["daire"] or not r["esas_no"] or not r["karar_no"] for r in batch["results"]
+            )
+        ):
+            raise YargitayError(
+                "inconsistent_search", "No usable records for the supplied filters."
+            )
+        return batch["results"]
+
+    try:
+        rows = lookup("exact", chamber=chamber, **case, **decision)
+        if not rows:
+            rows = lookup("without_chamber", **case, **decision)
+        if not rows:
+            by_case = lookup("case_only", **case)
+            by_decision = lookup("decision_only", **decision)
+            left = [
+                r
+                for r in by_case
+                if _chamber_name(r["daire"] or "") == chamber
+                and _number_candidate(r["esas_no"], args.esas)
+            ]
+            right = [
+                r
+                for r in by_decision
+                if _chamber_name(r["daire"] or "") == chamber and r["karar_no"] == args.karar
+            ]
+            overlap = {r["id"] for r in left} & {r["id"] for r in right}
+            status = (
+                "AMBIGUOUS"
+                if overlap
+                or any(a["incomplete"] for a in attempts)
+                or any(r["karar_no"] == args.karar for r in left)
+                or any(_number_candidate(r["esas_no"], args.esas) for r in right)
+                else "NOT_FOUND"
+            )
+            return finish(
+                status,
+                possible_mixed_citation=bool(status == "NOT_FOUND" and left and right),
+                partial_matches={"case_only": left, "decision_only": right},
+            )
+        result["candidates"] = rows
+        if any(a["incomplete"] for a in attempts):
+            return finish("AMBIGUOUS", reason="incomplete_search")
+        exact = [
+            r
+            for r in rows
+            if _chamber_name(r["daire"] or "") == chamber
+            and _number_candidate(r["esas_no"], args.esas)
+            and r["karar_no"] == args.karar
+        ]
+        if len(exact) != 1:
+            return finish("AMBIGUOUS", reason="no_unique_exact_match")
+        row = exact[0]
+        doc = client.get_document(row["id"], refresh=True, persist=False)
+    except YargitayError as exc:
+        if exc.code == "invalid_arguments":
+            raise
+        return finish("UNAVAILABLE", error=exc.as_dict())
+
+    text = doc["text"]
+    identity = _decision_identity(text)
+    result.update(
+        document_id=row["id"],
+        full_text_checked=True,
+        header=identity,
+        official_source_url=doc["official_source_url"],
+        source_method="POST",
+    )
+    if args.include_text:
+        result["text"] = text
+    checks: dict[str, bool | None] = {
+        "document_id": doc["document_id"] == row["id"] and args.document_id in (None, row["id"]),
+        "chamber": _chamber_name(identity["daire"]) == chamber if identity.get("daire") else None,
+        "esas": identity["esas_no"] == args.esas if "esas_no" in identity else None,
+        "karar": identity["karar_no"] == args.karar if "karar_no" in identity else None,
+        "date": identity["karar_tarihi"] == row["karar_tarihi"]
+        if identity["karar_tarihi"] and row["karar_tarihi_iso"]
+        else None,
+    }
+    if args.date:
+        checks["requested_date"] = (
+            args.date == row["karar_tarihi"] if row["karar_tarihi_iso"] else None
+        )
+    result["checks"] = checks
+    if False in checks.values():
+        return finish("MISMATCH")
+    if None in checks.values():
+        return finish("NEEDS_REVIEW")
+    if args.quote:
+        quote = " ".join(args.quote.split())
+        normalized = " ".join(text.split())
+        start = normalized.find(quote)
+        checks["quote"] = start >= 0
+        if start < 0:
+            return finish("QUOTE_NOT_FOUND")
+        result["quote_context"] = normalized[max(0, start - 100) : start + len(quote) + 100]
+    return finish("VERIFIED")
 
 
 def _normalize_result(row: Any, base_url: str) -> dict[str, Any]:
@@ -1039,6 +1228,19 @@ def build_parser() -> argparse.ArgumentParser:
     search_all.add_argument("--max-results", type=int, default=DEFAULT_MAX_RESULTS)
     search_all.add_argument("--max-pages", type=int, default=DEFAULT_MAX_PAGES)
 
+    check = subparsers.add_parser(
+        "verify", help="Check a citation against fresh Bedesten full text."
+    )
+    check.add_argument("--chamber", required=True)
+    check.add_argument("--esas", required=True, help="YYYY/N or YYYY/N-N")
+    check.add_argument("--karar", required=True, help="YYYY/N")
+    check.add_argument("--date", help="DD.MM.YYYY")
+    check.add_argument("--document-id", help="Expected numeric Bedesten ID")
+    check.add_argument("--quote", help="Literal passage checked locally, ignoring whitespace runs")
+    check.add_argument(
+        "--include-text", action="store_true", help="Include full text for legal review"
+    )
+
     get = subparsers.add_parser("get", help="Retrieve an official decision full text.")
     get.add_argument("document_id")
     get.add_argument("--refresh", action="store_true")
@@ -1088,6 +1290,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     )
     cache = DocumentCache(None if args.no_cache else args.cache_dir)
     client = YargitayClient(UrlLibTransport(config), cache, config.base_url)
+    if args.command == "verify":
+        return verify(client, args)
     if args.command == "health":
         return client.health()
     if args.command == "search":
@@ -1111,7 +1315,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = run(args)
         json.dump(result, sys.stdout, ensure_ascii=False, indent=2)
         sys.stdout.write("\n")
-        return 0
+        return 2 if not result["ok"] else 0
     except YargitayError as exc:
         json.dump({"ok": False, "error": exc.as_dict()}, sys.stdout, ensure_ascii=False, indent=2)
         sys.stdout.write("\n")

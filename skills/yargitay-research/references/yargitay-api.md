@@ -35,6 +35,4 @@ health bilinen bir kararın künyesini ve metnini canlı kontrol eder.
 probe_missing ve probe_mismatch durumlarında referans kararı ayrıca kontrol et.
 403 erişim reddidir. 429 için istemcinin sınırlı beklemesini koru.
 schema_changed durumunda künye veya içerik uydurma. Gerçek yanıtla test verisini
-karşılaştır. Kullanıcı doğrudan portalı istiyorsa veya yalnız UUID verdiyse
-`https://karararama.yargitay.gov.tr/kararlar/{uuid}` adresini yalnız mevcut ve
-izinli bir tarayıcıyla kontrol et. Erişim yoksa eksik künyeyi iste.
+karşılaştır. Yalnız portal UUID’si verilmişse Bedesten araması için daire ve E./K. iste.

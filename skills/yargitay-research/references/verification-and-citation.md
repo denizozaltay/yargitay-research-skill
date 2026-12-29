@@ -3,6 +3,18 @@
 Bir Yargıtay kararını tanımlayan, aktaran, özetleyen veya dayanak olarak kullanan
 her cevapta bu politika uygulanmalıdır.
 
+## Komut sonucunu yorumlama
+
+Tam künye için önce `verify --chamber "3. Hukuk Dairesi" --esas 2024/186 --karar 2025/259 --include-text` çalıştır.
+Varsa `--date GG.AA.YYYY`, `--document-id` ve `--quote` ekle.
+`VERIFIED` yalnızca mekanik eşleşmedir. Tam metni okuyarak ifadenin sahibini,
+çoğunluk gerekçesini ve sonucu kontrol et. `QUOTE_NOT_FOUND` halinde alıntıyı
+doğrulanmış sunma. `MISMATCH` için çelişen alanları belirt. `NEEDS_REVIEW`
+halinde başlığı ve hüküm tarihini elle kontrol et. `AMBIGUOUS` sonucunda
+adayları veya eksik taramayı bildir. `UNAVAILABLE` erişim veya veri hatasıdır.
+`NOT_FOUND` yalnız taranan kaynakla sınırlıdır. `searches` içinde tamamlanmış
+sorguları gereksiz yere yineleme. `possible_mixed_citation` yalnızca ipucudur.
+
 ## Doğrulama eşiği
 
 Bir karar ancak aşağıdaki şartların tamamı resmî karar kaynağından
@@ -11,7 +23,7 @@ sağlandığında hukuki değerlendirmede kullanılabilecek şekilde doğrulanm�
 1. Resmî arama sonucu veya üst veri (metadata) kaydı kararı tanımlar.
 2. Daire veya kurul, Esas numarası, Karar numarası ve mümkünse karar tarihi tam
    olarak uyuşur.
-3. `get DOCUMENT_ID` komutu boş olmayan resmî karar tam metnini başarıyla getirir.
+3. `get DOCUMENT_ID` veya `verify --include-text` komutu boş olmayan resmî karar tam metnini başarıyla getirir.
 4. Karara atfedilen hukuki önerme, maddi ve usulî bağlamı içinde okunan tam metin
    tarafından gerçekten desteklenir.
 

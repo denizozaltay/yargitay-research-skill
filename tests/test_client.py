@@ -705,7 +705,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
                             "kararNo": "2009/1652",
                         }
                     ),
-                    document_response("2009/575 2009/1652"),
+                    document_response("18. Hukuk Dairesi 2009/575 E., 2009/1652 K."),
                 ]
             )
 

@@ -3,7 +3,7 @@
 Adalet Bakanlığı Bedesten servisindeki Yargıtay kararları üzerinde kapsamlı, iteratif ve doğrulanabilir
 içtihat araştırması yapmayı agent'a öğreten taşınabilir bir Agent Skill.
 
-Güncel istemci sürümü: **2.0.1**
+Güncel istemci sürümü: **2.1.0**
 
 Bu proje bir karar listesi veya hukuk yorumu servisi değildir. Skill araştırma
 stratejisini tanımlar; beraberindeki Python istemcisi yalnızca resmî kaynaktan
@@ -67,6 +67,42 @@ sunucunun bağlantıyı engellediğini belirtir. Bu durumda arama gerçekleşmez
 
 Harici Python paketi gerekmez. MCP, tarayıcı otomasyonu, veritabanı ve LLM API
 bağımlılığı yoktur.
+
+## Künye ve alıntı doğrulama
+
+`skills/yargitay-research/` dizininden çalıştırın.
+
+```bash
+python scripts/yargitay.py verify --chamber "3. Hukuk Dairesi" --esas 2024/186 --karar 2025/259
+python scripts/yargitay.py verify --chamber "3. Hukuk Dairesi" --esas 2024/186 --karar 2025/259 --date 15.01.2025 --document-id 1121288500 --quote "whatsapp yazışmalarında dava konusu paraların borç olarak gönderildiğine dair" --include-text
+```
+
+Daire, Esas ve Karar zorunludur. Tarih, sayısal Bedesten belge kimliği ve alıntı isteğe bağlıdır.
+`verify` tam metni yeniden alır ve diskteki karar önbelleğini kullanmaz.
+Alıntı yerelde karşılaştırılır. Büyük harfler ve noktalama korunur, ardışık boşluklar
+ve satır sonları tek boşluk sayılır. Komut satırı geçmişine hassas metin yazmayın.
+`--include-text` tam metni aynı yanıta ekler.
+
+| status | Anlamı |
+|---|---|
+| VERIFIED | Başlık, tarih ve istenen ek kontroller eşleşti. |
+| MISMATCH | Adayın metni, üst verisi veya verilen künye alanlarından biri çelişiyor. |
+| QUOTE_NOT_FOUND | Künye eşleşti, verilen ifade birebir bulunamadı. |
+| NOT_FOUND | Yapılan aramalarda tam künye bulunamadı. |
+| AMBIGUOUS | Aday tekil değil, başka daireye ait veya tarama eksik. |
+| NEEDS_REVIEW | Başlık ya da karar tarihi güvenle ayrıştırılamadı. |
+| UNAVAILABLE | Erişim, şema veya veri alma hatası oluştu. |
+
+Yalnızca `verified: true` mekanik doğrulamayı gösterir. `ok: true` ve çıkış
+kodu 0, kontrolün tamamlandığını bildirir. Teknik hatalarda ve geçersiz
+girdilerde çıkış kodu 2'dir. `checks` içindeki null, alanın okunamadığını gösterir.
+Bir ifadenin metinde geçmesi, Yargıtayın o görüşü benimsediğini kanıtlamaz.
+
+Tam eşleşme çıkmazsa istemci daire olmadan aynı çifti, ardından iki numarayı
+ayrı ayrı arar. Her sorguda en fazla 100 kayıt incelenir. Bileşik Esas numarası
+(örneğin `2017/4-1386`) başlıkta asıl biçimiyle aranır. Farklı belgelerdeki
+kısmi eşleşmeler `possible_mixed_citation` uyarısı üretebilir. Bu kayıtlar
+alternatif karar olarak kabul edilmez.
 
 ## Komutlar
 

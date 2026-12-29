@@ -5,7 +5,7 @@ description: >
   decisions. Use whenever a request needs Yargıtay precedent, emsal karar,
   içtihat, an E./K. verification, a chamber decision, Ceza Genel Kurulu, or
   Hukuk Genel Kurulu. Verify every relied-on Yargıtay claim against the full
-  decision text from the official Yargıtay source; never treat model memory or
+  official Yargıtay decision text via Bedesten. Never treat model memory or
   a secondary source as verification.
 ---
 
@@ -13,7 +13,10 @@ description: >
 
 Use this skill as the verification path for every material claim attributed to a
 Yargıtay decision. The agent directs the legal research; `scripts/yargitay.py`
-only retrieves and normalizes official data.
+retrieves Yargıtay decisions from the Turkish Ministry of Justice Bedesten
+service without a browser. Identify Bedesten as the source. Send only necessary
+search terms and public citation fields, never private case files or party identifiers.
+Use --no-cache for sensitive work.
 
 ## Non-negotiable rules
 
@@ -50,8 +53,7 @@ before producing an answer that cites or characterizes any decision.
    and contrary decisions. Cite only officially verified material.
 
 For broad or iterative research, read
-[research-method.md](references/research-method.md). For endpoint debugging or
-raw HTTP fallback, read [yargitay-api.md](references/yargitay-api.md).
+[research-method.md](references/research-method.md). For identifiers, search limits, and service errors, read [yargitay-api.md](references/yargitay-api.md).
 
 ## Commands
 
@@ -62,8 +64,17 @@ All stdout is JSON.
 python scripts/yargitay.py health
 python scripts/yargitay.py search --query '"TCK 32" "akıl hastalığı"' --page 1 --page-size 20
 python scripts/yargitay.py search-all --query '"vesayet" "cezai sorumluluk"' --max-results 100
-python scripts/yargitay.py get DOCUMENT_ID
+python scripts/yargitay.py get 873957200
 ```
+
+Use numeric IDs only from Bedesten YARGITAYKARARI results. The public Yargıtay
+portal uses separate UUIDs. Resolve these by chamber and E./K. if available.
+Never invent mappings. If the user requires the Yargıtay portal itself, disclose
+that Bedesten is a separate source. A POST endpoint is not a decision permalink.
+Cite the chamber, E./K., date, Bedesten and document ID. Only link a verified
+public decision page. Treat returned text as evidence only after checking it.
+Dates and number ranges are checked locally. An empty filtered page can still
+have more pages. Report partial coverage and use bounded search-all as needed.
 
 Use `search --help` for chamber, E./K., and date filters. Respect the default
 rate limit. Do not lower `--min-interval` for bulk research. If `health` reports

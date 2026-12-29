@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import contextlib
 import importlib.util
 import io
@@ -25,12 +26,14 @@ SPEC.loader.exec_module(yargitay)
 def search_response(*rows: Mapping[str, Any], total: int | None = None) -> dict[str, Any]:
     return {
         "data": {
-            "data": list(rows),
-            "recordsTotal": len(rows) if total is None else total,
-            "recordsFiltered": len(rows) if total is None else total,
+            "emsalKararList": [{"itemType": {"name": "YARGITAYKARARI"}, **r} for r in rows],
+            "total": len(rows) if total is None else total,
         },
-        "metadata": {},
     }
+
+
+def document_response(text: str) -> dict[str, Any]:
+    return {"data": {"mimeType": "text/html", "content": base64.b64encode(text.encode()).decode()}}
 
 
 class FakeTransport:
@@ -46,9 +49,7 @@ class FakeTransport:
         payload: Mapping[str, Any] | None = None,
         params: Mapping[str, str] | None = None,
     ) -> Mapping[str, Any]:
-        self.calls.append(
-            {"method": method, "path": path, "payload": payload, "params": params}
-        )
+        self.calls.append({"method": method, "path": path, "payload": payload, "params": params})
         if not self.responses:
             raise AssertionError("unexpected request")
         return self.responses.pop(0)
@@ -108,11 +109,11 @@ class SearchTests(unittest.TestCase):
             [
                 search_response(
                     {
-                        "id": 123,
-                        "daire": "Ceza Genel Kurulu",
+                        "documentId": 123,
+                        "birimAdi": "Ceza Genel Kurulu",
                         "esasNo": "2023/12",
                         "kararNo": "2024/34",
-                        "kararTarihi": "14.03.2024",
+                        "kararTarihiStr": "14.03.2024",
                     },
                     total=42,
                 )
@@ -126,9 +127,9 @@ class SearchTests(unittest.TestCase):
         result = client.search(criteria, page=2, page_size=20)
 
         data = transport.calls[0]["payload"]["data"]
-        self.assertEqual(data["aranan"], '"TCK 32"')
-        self.assertEqual(data["arananKelime"], '"TCK 32"')
-        self.assertEqual(data["birimYrgKurulDaire"], "Ceza Genel Kurulu")
+        self.assertEqual(data["itemTypeList"], ["YARGITAYKARARI"])
+        self.assertEqual(data["phrase"], '"TCK 32"')
+        self.assertEqual(data["birimAdi"], "Ceza Genel Kurulu")
         self.assertEqual(data["pageNumber"], 2)
         self.assertEqual(result["total"], 42)
         self.assertTrue(result["has_more"])
@@ -136,7 +137,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(result["results"][0]["karar_tarihi_iso"], "2024-03-14")
         self.assertEqual(
             result["results"][0]["official_source_url"],
-            "https://karararama.yargitay.gov.tr/getDokuman?id=123",
+            "https://bedesten.adalet.gov.tr/emsal-karar/getDocumentContent",
         )
 
     def test_search_omits_empty_optional_filters(self) -> None:
@@ -146,7 +147,7 @@ class SearchTests(unittest.TestCase):
         client.search(yargitay.SearchCriteria(query="vesayet"), page=1, page_size=10)
 
         data = transport.calls[0]["payload"]["data"]
-        self.assertNotIn("birimYrgKurulDaire", data)
+        self.assertNotIn("birimAdi", data)
         self.assertNotIn("baslangicTarihi", data)
 
     def test_all_chamber_is_omitted(self) -> None:
@@ -160,7 +161,7 @@ class SearchTests(unittest.TestCase):
         )
 
         data = transport.calls[0]["payload"]["data"]
-        self.assertNotIn("birimYrgKurulDaire", data)
+        self.assertNotIn("birimAdi", data)
 
     def test_schema_change_fails_closed(self) -> None:
         client = yargitay.YargitayClient(FakeTransport([{"data": {"items": []}}]))
@@ -193,9 +194,9 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(transport.calls, [])
 
     def test_search_all_deduplicates_and_stops_at_bound(self) -> None:
-        row1 = {"id": "1", "daire": "1. Hukuk Dairesi"}
-        row2 = {"id": "2", "daire": "1. Hukuk Dairesi"}
-        row3 = {"id": "3", "daire": "1. Hukuk Dairesi"}
+        row1 = {"documentId": "1", "birimAdi": "1. Hukuk Dairesi"}
+        row2 = {"documentId": "2", "birimAdi": "1. Hukuk Dairesi"}
+        row3 = {"documentId": "3", "birimAdi": "1. Hukuk Dairesi"}
         transport = FakeTransport(
             [
                 search_response(row1, row2, total=4),
@@ -214,10 +215,38 @@ class SearchTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in result["results"]], ["1", "2", "3"])
         self.assertEqual(result["pages_fetched"], 2)
         self.assertEqual(result["returned"], 3)
+        self.assertFalse(result["truncated"])
+        self.assertEqual(result["scanned"], 4)
+        self.assertEqual(result["stop_reason"], "source_exhausted")
+
+    def test_cutoff_on_last_page_is_truncated(self) -> None:
+        transport = FakeTransport([search_response({"documentId": "1"}, {"documentId": "2"})])
+        result = yargitay.YargitayClient(transport).search_all(
+            yargitay.SearchCriteria(query="tapu"), page_size=2, max_results=1
+        )
         self.assertTrue(result["truncated"])
+        self.assertEqual(result["stop_reason"], "result_limit")
+
+    def test_health_rejects_partial_number_match(self) -> None:
+        transport = FakeTransport(
+            [
+                search_response(
+                    {
+                        "documentId": "123",
+                        "birimAdi": "18. Hukuk Dairesi",
+                        "esasNo": "2009/575",
+                        "kararNo": "2009/1652",
+                    }
+                ),
+                document_response("2009/5751 2009/1652"),
+            ]
+        )
+        with self.assertRaises(yargitay.YargitayError) as err:
+            yargitay.YargitayClient(transport).health()
+        self.assertEqual(err.exception.code, "probe_mismatch")
 
     def test_search_all_obeys_page_limit(self) -> None:
-        row = {"id": "1", "daire": "1. Hukuk Dairesi"}
+        row = {"documentId": "1", "birimAdi": "1. Hukuk Dairesi"}
         transport = FakeTransport(
             [search_response(row, total=100), search_response(row, total=100)]
         )
@@ -234,6 +263,43 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(result["stop_reason"], "page_limit")
         self.assertEqual(result["pages_fetched"], 2)
 
+    def test_continues_after_locally_excluded_page(self) -> None:
+        rows = [
+            search_response(
+                {"documentId": str(i), "kararTarihiStr": f"01.01.202{i}", "esasNo": f"2020/{i}"},
+                total=2,
+            )
+            for i in (1, 2)
+        ]
+        client = yargitay.YargitayClient(FakeTransport(rows))
+        result = client.search_all(
+            yargitay.SearchCriteria(
+                query="tapu",
+                date_from="01.01.2022",
+                case_year="2020",
+                case_first="1",
+                case_last="2",
+            ),
+            page_size=1,
+            max_results=2,
+        )
+        self.assertEqual(result["scanned"], 2)
+        self.assertEqual([r["id"] for r in result["results"]], ["2"])
+
+    def test_rejects_other_court(self) -> None:
+        response = search_response({"documentId": "1", "itemType": {"name": "OTHER"}})
+        with self.assertRaises(yargitay.YargitayError):
+            yargitay.YargitayClient(FakeTransport([response])).search(
+                yargitay.SearchCriteria(query="tapu"), page=1, page_size=1
+            )
+
+    def test_exact_number_payload(self) -> None:
+        criteria = yargitay.SearchCriteria(case_year="2009", case_first="575", case_last="575")
+        self.assertEqual(
+            criteria.api_fields(),
+            {"itemTypeList": ["YARGITAYKARARI"], "esasNoYil": 2009, "esasNoSira": 575},
+        )
+
 
 class DocumentTests(unittest.TestCase):
     def test_html_parser_preserves_structure_and_drops_active_content(self) -> None:
@@ -246,7 +312,7 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(parser.text(), "Başlık\nBirinci satır\nİkinci satır")
 
     def test_get_document_returns_official_text_and_uses_cache(self) -> None:
-        transport = FakeTransport([{"data": "<p>Karar metni</p>", "metadata": {}}])
+        transport = FakeTransport([document_response("<p>Karar metni</p>")])
         with tempfile.TemporaryDirectory() as temporary:
             cache = yargitay.DocumentCache(Path(temporary))
             client = yargitay.YargitayClient(transport, cache)
@@ -260,8 +326,23 @@ class DocumentTests(unittest.TestCase):
         self.assertTrue(second["official_source_retrieved"])
         self.assertEqual(len(transport.calls), 1)
 
+    def test_document_rejects_invalid_encoding_and_mime(self) -> None:
+        for mime, body in [("text/html", "!!!"), ("application/pdf", "YQ==")]:
+            transport = FakeTransport([{"data": {"mimeType": mime, "content": body}}])
+            with self.assertRaises(yargitay.YargitayError) as err:
+                yargitay.YargitayClient(transport).get_document("123")
+            self.assertEqual(err.exception.code, "schema_changed")
+            self.assertEqual(transport.calls[0]["payload"], {"data": {"documentId": "123"}})
+
+    def test_uuid_is_not_a_bedesten_id(self) -> None:
+        with self.assertRaises(yargitay.YargitayError) as err:
+            yargitay.YargitayClient(FakeTransport([])).get_document(
+                "3116d15d-53dd-451a-8fb1-625f7e3b7435"
+            )
+        self.assertEqual(err.exception.code, "different_identifier")
+
     def test_empty_document_fails_verification(self) -> None:
-        client = yargitay.YargitayClient(FakeTransport([{"data": "<html></html>"}]))
+        client = yargitay.YargitayClient(FakeTransport([document_response("<html></html>")]))
 
         with self.assertRaises(yargitay.YargitayError) as context:
             client.get_document("123")
@@ -273,9 +354,7 @@ class DocumentTests(unittest.TestCase):
             directory = Path(temporary)
             cache = yargitay.DocumentCache(directory)
             (directory / "1.json").write_text("not json", encoding="utf-8")
-            (directory / "2.json").write_text(
-                json.dumps({"cache_version": 0}), encoding="utf-8"
-            )
+            (directory / "2.json").write_text(json.dumps({"cache_version": 0}), encoding="utf-8")
 
             self.assertIsNone(cache.get("1"))
             self.assertIsNone(cache.get("2"))
@@ -325,9 +404,8 @@ class TransportTests(unittest.TestCase):
         )
         opener = FakeOpener(
             [
-                FakeHttpResponse(b"index", headers={"Content-Type": "text/html"}),
                 rate_limit,
-                FakeHttpResponse(b'{"data":{"data":[],"recordsTotal":0}}'),
+                FakeHttpResponse(b'{"data":{"emsalKararList":[],"total":0}}'),
             ]
         )
         sleeps: list[float] = []
@@ -343,9 +421,9 @@ class TransportTests(unittest.TestCase):
 
         result = transport.request_json("POST", "/search", payload={"data": {}})
 
-        self.assertEqual(result["data"]["recordsTotal"], 0)
+        self.assertEqual(result["data"]["total"], 0)
         self.assertEqual(sleeps, [7.0])
-        self.assertEqual(opener.calls, 3)
+        self.assertEqual(opener.calls, 2)
 
     def test_5xx_is_retried_then_succeeds(self) -> None:
         server_error = urllib.error.HTTPError(
@@ -357,9 +435,8 @@ class TransportTests(unittest.TestCase):
         )
         opener = FakeOpener(
             [
-                FakeHttpResponse(b"index", headers={"Content-Type": "text/html"}),
                 server_error,
-                FakeHttpResponse(b'{"data":{"data":[],"recordsTotal":0}}'),
+                FakeHttpResponse(b'{"data":{"emsalKararList":[],"total":0}}'),
             ]
         )
         sleeps: list[float] = []
@@ -376,14 +453,13 @@ class TransportTests(unittest.TestCase):
 
         result = transport.request_json("POST", "/search", payload={"data": {}})
 
-        self.assertEqual(result["data"]["recordsTotal"], 0)
+        self.assertEqual(result["data"]["total"], 0)
         self.assertEqual(sleeps, [0.0])
-        self.assertEqual(opener.calls, 3)
+        self.assertEqual(opener.calls, 2)
 
     def test_non_json_response_is_rejected(self) -> None:
         opener = FakeOpener(
             [
-                FakeHttpResponse(b"index", headers={"Content-Type": "text/html"}),
                 FakeHttpResponse(b"not-json", headers={"Content-Type": "text/html"}),
             ]
         )
@@ -411,9 +487,8 @@ class TransportTests(unittest.TestCase):
         ).encode("utf-8")
         opener = FakeOpener(
             [
-                FakeHttpResponse(b"index", headers={"Content-Type": "text/html"}),
                 FakeHttpResponse(error_body),
-                FakeHttpResponse(b'{"data":{"data":[],"recordsTotal":0}}'),
+                FakeHttpResponse(b'{"data":{"emsalKararList":[],"total":0}}'),
             ]
         )
         sleeps: list[float] = []
@@ -430,8 +505,8 @@ class TransportTests(unittest.TestCase):
 
         result = transport.request_json("POST", "/search", payload={"data": {}})
 
-        self.assertEqual(result["data"]["recordsTotal"], 0)
-        self.assertEqual(opener.calls, 3)
+        self.assertEqual(result["data"]["total"], 0)
+        self.assertEqual(opener.calls, 2)
         self.assertEqual(sleeps, [0.0])
 
     def test_unknown_json_error_envelope_is_temporary_upstream_error(self) -> None:
@@ -447,7 +522,6 @@ class TransportTests(unittest.TestCase):
         ).encode("utf-8")
         opener = FakeOpener(
             [
-                FakeHttpResponse(b"index", headers={"Content-Type": "text/html"}),
                 FakeHttpResponse(error_body),
             ]
         )
@@ -465,9 +539,7 @@ class TransportTests(unittest.TestCase):
 
         self.assertEqual(context.exception.code, "upstream_error")
         self.assertTrue(context.exception.retryable)
-        self.assertEqual(
-            context.exception.details["official_code"], "ADALET_EMPTY_EXCEPTION"
-        )
+        self.assertEqual(context.exception.details["official_code"], "ADALET_EMPTY_EXCEPTION")
 
     def test_invalid_request_envelope_is_not_retried(self) -> None:
         error_body = json.dumps(
@@ -482,7 +554,6 @@ class TransportTests(unittest.TestCase):
         ).encode("utf-8")
         opener = FakeOpener(
             [
-                FakeHttpResponse(b"index", headers={"Content-Type": "text/html"}),
                 FakeHttpResponse(error_body),
             ]
         )
@@ -500,7 +571,7 @@ class TransportTests(unittest.TestCase):
 
         self.assertEqual(context.exception.code, "official_error")
         self.assertFalse(context.exception.retryable)
-        self.assertEqual(opener.calls, 2)
+        self.assertEqual(opener.calls, 1)
 
     def test_shared_rate_limiter_spaces_separate_instances(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -596,7 +667,19 @@ class RuntimeConfigurationTests(unittest.TestCase):
 
         def make_transport(config: Any) -> FakeTransport:
             captured_configs.append(config)
-            return FakeTransport([search_response()])
+            return FakeTransport(
+                [
+                    search_response(
+                        {
+                            "documentId": "123",
+                            "birimAdi": "18. Hukuk Dairesi",
+                            "esasNo": "2009/575",
+                            "kararNo": "2009/1652",
+                        }
+                    ),
+                    document_response("2009/575 2009/1652"),
+                ]
+            )
 
         def make_cache(directory: Path | None) -> Any:
             captured_cache_directories.append(directory)

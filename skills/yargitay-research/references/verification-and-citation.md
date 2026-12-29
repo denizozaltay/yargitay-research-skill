@@ -5,7 +5,7 @@ her cevapta bu politika uygulanmalıdır.
 
 ## Doğrulama eşiği
 
-Bir karar ancak aşağıdaki şartların tamamı resmî Yargıtay sistemi üzerinden
+Bir karar ancak aşağıdaki şartların tamamı resmî karar kaynağından
 sağlandığında hukuki değerlendirmede kullanılabilecek şekilde doğrulanmış sayılır:
 
 1. Resmî arama sonucu veya üst veri (metadata) kaydı kararı tanımlar.
@@ -36,7 +36,7 @@ sıra izlenmelidir:
    mümkünse karar tarihini çapraz kontrol et.
 6. Olası yazım, aktarım veya daire hatalarını ikincil kaynaklarda yalnızca aday
    künye keşfetmek amacıyla araştır.
-7. Bulunan her alternatif künyeyi yeniden resmî Yargıtay sisteminde ara ve ilgili
+7. Bulunan her alternatif künyeyi yeniden Bedesten’in Yargıtay kayıtlarında ara ve ilgili
    resmî tam metni getir.
 
 Yalnız Esas numarasının eşleşmesi doğrulama değildir. Yalnız Karar numarasının
@@ -154,7 +154,7 @@ Dayanak yapılacak her karar için şunlar kaydedilmelidir:
 - Esas numarası;
 - Karar numarası;
 - karar tarihi;
-- resmî belge kimliği ve URL;
+- kaynak, belge kimliği ve varsa doğrulanmış karar bağlantısı;
 - önemli maddi vakıalar ve usulî aşama;
 - soruyla ilgili hukuki ilke veya gerekçe;
 - yorum açısından önem taşıyorsa hüküm sonucu;
@@ -188,12 +188,16 @@ Tercih edilen biçim:
 
 ```text
 Yargıtay [Daire/Kurul], E. [yıl/numara], K. [yıl/numara],
-[GG.AA.YYYY], belge kimliği [id], [resmî URL].
+[GG.AA.YYYY], Adalet Bakanlığı Bedesten, belge kimliği [id].
 ```
 
 Resmî üst veride bulunmayan alan çıkarım yoluyla doldurulmamalıdır. Alan ya
-atlanmalı ya da mevcut olmadığı belirtilmelidir. İstemcinin döndürdüğü
-`official_source_url` kullanılmalıdır.
+atlanmalı ya da mevcut olmadığı belirtilmelidir. `official_source_url` bir POST servisidir.
+Bunu karar bağlantısı olarak sunma. Belgeyi tekrar almak için `get [id]` kullan.
+Yalnız açılıp eşleştirilmiş karar sayfasını bağlantı olarak ekle.
+Bedesten ve Yargıtay portalını birbirinden ayır. Sonuç bulunamadığında taranan
+kaynağı, sorguları ve sayfa sınırını belirt. Bir sistemde bulunmayan kararın
+diğerinde bulunmadığını varsayma.
 
 ## Doğrulama başarısız olduğunda kullanılabilecek ifade
 

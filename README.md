@@ -1,9 +1,9 @@
 # Yargıtay Research Skill
 
-Resmî Yargıtay Karar Arama sistemi üzerinde kapsamlı, iteratif ve doğrulanabilir
+Adalet Bakanlığı Bedesten servisindeki Yargıtay kararları üzerinde kapsamlı, iteratif ve doğrulanabilir
 içtihat araştırması yapmayı agent'a öğreten taşınabilir bir Agent Skill.
 
-Güncel istemci sürümü: **1.0.0**
+Güncel istemci sürümü: **2.0.0**
 
 Bu proje bir karar listesi veya hukuk yorumu servisi değildir. Skill araştırma
 stratejisini tanımlar; beraberindeki Python istemcisi yalnızca resmî kaynaktan
@@ -41,7 +41,7 @@ Skill şu kaynak politikasını uygular:
 
 - Model hafızası, kullanıcı tarafından verilen künye ve ikincil hukuk siteleri
   yalnızca araştırma ipucudur.
-- Bir kararın hukuki sonucu veya gerekçesi, resmî Yargıtay tam metni alınmadan
+- Bir kararın hukuki sonucu veya gerekçesi, resmî kaynaktan kararın tam metni alınmadan
   kullanılmaz.
 - Resmî kaynaktan doğrulanamayan karar emsal olarak sunulmaz; doğrulama sorunu
   açıkça belirtilir.
@@ -63,7 +63,8 @@ cd skills/yargitay-research
 python scripts/yargitay.py health
 python scripts/yargitay.py search --query '"TCK 32" "akıl hastalığı"'
 python scripts/yargitay.py search-all --query '"vesayet" "cezai sorumluluk"' --max-results 100
-python scripts/yargitay.py get DOCUMENT_ID
+python scripts/yargitay.py search --chamber "18. Hukuk Dairesi" --case-year 2009 --case-first 575 --case-last 575 --decision-year 2009 --decision-first 1652 --decision-last 1652
+python scripts/yargitay.py get 873957200
 ```
 
 Arama; daire/kurul, Esas/Karar numarası aralıkları ve karar tarihi aralığıyla
@@ -106,19 +107,24 @@ skills/yargitay-research/
     └── yargitay-api.md
 ```
 
-## Önemli teknik uyarı
+## Kaynak ve kapsam
 
-`karararama.yargitay.gov.tr` resmî bir developer API yayımlamamaktadır. İstemci,
-sitenin kendi frontend'inin kullandığı belgelenmemiş HTTP endpointleriyle
-çalışır. Endpoint veya yanıt şeması haber verilmeden değişebilir. `health`
-komutu erişimi ve beklenen arama şemasını kontrol eder; `schema_changed` hatası
-alındığında `references/yargitay-api.md` içindeki kontrollü teşhis akışı
-izlenmelidir. Resmî sistemin HTTP 200 içinde döndürdüğü hata zarfları önce hata
-türü bakımından incelenir ve doğrudan şema değişikliği sayılmaz.
+2.0.0, Yargıtay portalındaki değişiklikten sonra tarayıcısız erişim için
+Adalet Bakanlığının Bedesten servisine geçti. `health` resmî bir kararın
+hem aramasını hem tam metninde E./K. numaralarını denetler.
+Bedesten ile Yargıtay portalının kapsamı, eşleştirmesi ve sıralaması farklı olabilir.
+Arama metni Bedesten'e gönderilir. Özel dosya içeriği ve kişisel veri göndermeyin.
 
-Bu proje Yargıtay Başkanlığı tarafından geliştirilmemiş veya onaylanmamıştır.
-Karar metinleri resmî kaynağa aittir. Çıktılar hukuki bilgi amaçlıdır ve somut
-dosyayı inceleyen bir hukukçunun danışmanlığının yerini tutmaz.
+- Bedesten sayısal belge kimliği kullanır. Portal UUID'si için daire ve E./K.
+  bilgileriyle yeniden arayın. Eski önbellek kayıtları kullanılmaz.
+- `official_source_url` POST adresidir. Atıfta kaynak, künye ve belge kimliğini yazın.
+- Tarihler (GG.AA.YYYY) ve sıra aralıkları çekilen sayfalarda süzülür.
+  Tarihe ek olarak sorgu, daire veya E./K. verin. `total` süzme öncesi,
+  `scanned` incelenen ham kayıt, `returned` dönen kayıt sayısıdır.
+- Servis şeması değişebilir. [Teknik ayrıntılar](skills/yargitay-research/references/yargitay-api.md).
+
+Bu proje Yargıtay veya Adalet Bakanlığı tarafından geliştirilmemiştir.
+Sonuçlar hukuki bilgi amaçlıdır.
 
 ## Geliştirme
 

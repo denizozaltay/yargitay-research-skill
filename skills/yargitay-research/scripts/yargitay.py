@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Machine-readable client for the official Yargitay decision search website.
+"""Retrieve Yargitay decisions from the Ministry of Justice Bedesten service.
 
 The website endpoints used here are public but undocumented.  Keep HTTP and
 response-shape concerns in this module; legal analysis belongs to the agent.
@@ -8,6 +8,8 @@ response-shape concerns in this module; legal analysis belongs to the agent.
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import html
 import json
 import os
@@ -23,21 +25,21 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from html.parser import HTMLParser
-from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
-BASE_URL = "https://karararama.yargitay.gov.tr"
-SEARCH_PATH = "/aramadetaylist"
-DOCUMENT_PATH = "/getDokuman"
+BASE_URL = "https://bedesten.adalet.gov.tr"
+SEARCH_PATH = "/emsal-karar/searchDocuments"
+DOCUMENT_PATH = "/emsal-karar/getDocumentContent"
+SOURCE = "bedesten_yargitay"
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_MIN_INTERVAL = 3.0
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
 DEFAULT_MAX_RESULTS = 100
 DEFAULT_MAX_PAGES = 50
-CACHE_VERSION = 1
-VERSION = "1.0.0"
+CACHE_VERSION = 2
+VERSION = "2.0.0"
 RATE_LIMIT_STATE_FILENAME = ".request-rate-limit"
 USER_AGENT = f"yargitay-research-skill/{VERSION} (+public legal research client)"
 
@@ -146,9 +148,7 @@ class SharedRateLimiter:
             if last_request is not None:
                 elapsed = now - last_request
                 wait_for = (
-                    self.min_interval
-                    if elapsed < 0
-                    else max(0.0, self.min_interval - elapsed)
+                    self.min_interval if elapsed < 0 else max(0.0, self.min_interval - elapsed)
                 )
                 if wait_for > 0:
                     self._sleep(wait_for)
@@ -241,10 +241,7 @@ class UrlLibTransport:
             if config.rate_limit_path is not None
             else None
         )
-        self._bootstrapped = False
-        self._opener = opener or urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(CookieJar())
-        )
+        self._opener = opener or urllib.request.build_opener()
 
     def request_json(
         self,
@@ -254,7 +251,6 @@ class UrlLibTransport:
         payload: Mapping[str, Any] | None = None,
         params: Mapping[str, str] | None = None,
     ) -> Mapping[str, Any]:
-        self._bootstrap_session()
         url = self._build_url(path, params)
         body = json.dumps(payload).encode("utf-8") if payload is not None else None
         request = urllib.request.Request(
@@ -273,7 +269,7 @@ class UrlLibTransport:
                     if self._looks_rate_limited(response.status, content_type, raw):
                         raise YargitayError(
                             "rate_limited",
-                            "The official Yargitay website applied an access limit.",
+                            "The official Ministry of Justice Bedesten service applied an access limit.",
                             retryable=True,
                             details={"status": response.status},
                         )
@@ -290,7 +286,7 @@ class UrlLibTransport:
                 if exc.code == 429:
                     error = YargitayError(
                         "rate_limited",
-                        "The official Yargitay website applied an access limit.",
+                        "The official Ministry of Justice Bedesten service applied an access limit.",
                         retryable=True,
                         details={"status": exc.code},
                     )
@@ -298,7 +294,7 @@ class UrlLibTransport:
                 elif 500 <= exc.code < 600:
                     error = YargitayError(
                         "upstream_error",
-                        "The official Yargitay website returned a server error.",
+                        "The official Ministry of Justice Bedesten service returned a server error.",
                         retryable=True,
                         details={"status": exc.code},
                     )
@@ -306,7 +302,7 @@ class UrlLibTransport:
                 else:
                     raise YargitayError(
                         "http_error",
-                        "The official Yargitay website rejected the request.",
+                        "The official Ministry of Justice Bedesten service rejected the request.",
                         details={"status": exc.code, "response": _safe_excerpt(raw)},
                     ) from exc
             except YargitayError as exc:
@@ -315,7 +311,7 @@ class UrlLibTransport:
             except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
                 error = YargitayError(
                     "network_error",
-                    "Could not reach the official Yargitay website.",
+                    "Could not reach the official Ministry of Justice Bedesten service.",
                     retryable=True,
                     details={"reason": str(getattr(exc, "reason", exc))},
                 )
@@ -327,38 +323,16 @@ class UrlLibTransport:
 
         raise AssertionError("unreachable")
 
-    def _bootstrap_session(self) -> None:
-        if self._bootstrapped:
-            return
-        request = urllib.request.Request(
-            self.config.base_url.rstrip("/") + "/index",
-            headers=self._headers(has_body=False),
-        )
-        try:
-            self._throttle()
-            with self._opener.open(request, timeout=self.config.timeout) as response:
-                response.read(1)
-        except (urllib.error.URLError, TimeoutError, socket.timeout):
-            # The API often works without the initial cookie. Let the real request
-            # produce the actionable error and participate in retry handling.
-            pass
-        self._bootstrapped = True
-
     def _headers(self, *, has_body: bool) -> dict[str, str]:
         headers = {
             "Accept": "application/json, text/plain, */*",
-            "Origin": self.config.base_url,
-            "Referer": self.config.base_url.rstrip("/") + "/index",
             "User-Agent": USER_AGENT,
-            "X-Requested-With": "XMLHttpRequest",
         }
         if has_body:
             headers["Content-Type"] = "application/json; charset=UTF-8"
         return headers
 
-    def _build_url(
-        self, path: str, params: Mapping[str, str] | None
-    ) -> str:
+    def _build_url(self, path: str, params: Mapping[str, str] | None) -> str:
         url = self.config.base_url.rstrip("/") + "/" + path.lstrip("/")
         return url if not params else url + "?" + urllib.parse.urlencode(params)
 
@@ -413,9 +387,32 @@ class DecisionHtmlParser(HTMLParser):
     """Convert decision HTML into readable text without third-party packages."""
 
     BLOCK_TAGS = {
-        "address", "article", "aside", "blockquote", "br", "div", "footer",
-        "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main",
-        "ol", "p", "pre", "section", "table", "td", "th", "tr", "ul",
+        "address",
+        "article",
+        "aside",
+        "blockquote",
+        "br",
+        "div",
+        "footer",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "header",
+        "hr",
+        "li",
+        "main",
+        "ol",
+        "p",
+        "pre",
+        "section",
+        "table",
+        "td",
+        "th",
+        "tr",
+        "ul",
     }
 
     def __init__(self) -> None:
@@ -457,7 +454,7 @@ class DocumentCache:
         path = self.directory / f"{document_id}.json"
         try:
             value = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             return None
         if not isinstance(value, dict) or value.get("cache_version") != CACHE_VERSION:
             return None
@@ -503,9 +500,16 @@ class SearchCriteria:
 
     def validate(self) -> None:
         values = [
-            self.query, self.chamber, self.case_year, self.case_first,
-            self.case_last, self.decision_year, self.decision_first,
-            self.decision_last, self.date_from, self.date_to,
+            self.query,
+            "" if self.chamber.strip().upper() == "ALL" else self.chamber,
+            self.case_year,
+            self.case_first,
+            self.case_last,
+            self.decision_year,
+            self.decision_first,
+            self.decision_last,
+            self.date_from,
+            self.date_to,
         ]
         if not any(value.strip() for value in values):
             raise YargitayError(
@@ -514,9 +518,7 @@ class SearchCriteria:
         for name, value in (("date_from", self.date_from), ("date_to", self.date_to)):
             if value:
                 if not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", value):
-                    raise YargitayError(
-                        "invalid_arguments", f"{name} must use DD.MM.YYYY."
-                    )
+                    raise YargitayError("invalid_arguments", f"{name} must use DD.MM.YYYY.")
                 try:
                     datetime.strptime(value, "%d.%m.%Y")
                 except ValueError as exc:
@@ -527,14 +529,10 @@ class SearchCriteria:
             start = datetime.strptime(self.date_from, "%d.%m.%Y")
             end = datetime.strptime(self.date_to, "%d.%m.%Y")
             if start > end:
-                raise YargitayError(
-                    "invalid_arguments", "date_from cannot be later than date_to."
-                )
+                raise YargitayError("invalid_arguments", "date_from cannot be later than date_to.")
         for name, value in (("case_year", self.case_year), ("decision_year", self.decision_year)):
             if value and not re.fullmatch(r"\d{4}", value):
-                raise YargitayError(
-                    "invalid_arguments", f"{name} must be a four-digit year."
-                )
+                raise YargitayError("invalid_arguments", f"{name} must be a four-digit year.")
         sequence_fields = (
             ("case_first", self.case_first),
             ("case_last", self.case_last),
@@ -543,35 +541,49 @@ class SearchCriteria:
         )
         for name, value in sequence_fields:
             if value and not value.isdigit():
-                raise YargitayError(
-                    "invalid_arguments", f"{name} must contain digits only."
-                )
-        _validate_number_range(
-            "case", self.case_year, self.case_first, self.case_last
-        )
+                raise YargitayError("invalid_arguments", f"{name} must contain digits only.")
+        _validate_number_range("case", self.case_year, self.case_first, self.case_last)
         _validate_number_range(
             "decision", self.decision_year, self.decision_first, self.decision_last
         )
 
     def api_fields(self) -> dict[str, Any]:
-        fields: dict[str, Any] = {
-            "aranan": self.query,
-            "arananKelime": self.query,
-        }
-        chamber = "" if self.chamber.strip().upper() == "ALL" else self.chamber
-        optional = {
-            "birimYrgKurulDaire": chamber,
-            "esasYil": self.case_year,
-            "esasIlkSiraNo": self.case_first,
-            "esasSonSiraNo": self.case_last,
-            "kararYil": self.decision_year,
-            "kararIlkSiraNo": self.decision_first,
-            "kararSonSiraNo": self.decision_last,
-            "baslangicTarihi": self.date_from,
-            "bitisTarihi": self.date_to,
-        }
-        fields.update({key: value for key, value in optional.items() if value})
+        fields: dict[str, Any] = {"itemTypeList": ["YARGITAYKARARI"]}
+        if self.query.strip():
+            fields["phrase"] = self.query.strip()
+        if self.chamber.strip().upper() not in ("", "ALL"):
+            fields["birimAdi"] = self.chamber.strip()
+        for prefix, year, first, last in (
+            ("esasNo", self.case_year, self.case_first, self.case_last),
+            ("kararNo", self.decision_year, self.decision_first, self.decision_last),
+        ):
+            if year:
+                fields[prefix + "Yil"] = int(year)
+                if int(first) == int(last):
+                    fields[prefix + "Sira"] = int(first)
+        if len(fields) == 1:
+            raise YargitayError("invalid_arguments", "Add a search term, chamber or E/K filter.")
         return fields
+
+    def matches(self, row: Mapping[str, Any]) -> bool:
+        if self.chamber.strip().upper() not in ("", "ALL"):
+            if (row["daire"] or "").casefold() != self.chamber.strip().casefold():
+                return False
+        for key, year, first, last in (
+            ("esas_no", self.case_year, self.case_first, self.case_last),
+            ("karar_no", self.decision_year, self.decision_first, self.decision_last),
+        ):
+            if year:
+                match = re.fullmatch(r"(\d{4})/(?:\d+-)?(\d+)", row[key] or "")
+                if not match or match[1] != year or not int(first) <= int(match[2]) <= int(last):
+                    return False
+        for bound, lower in ((self.date_from, True), (self.date_to, False)):
+            if bound:
+                day = row["karar_tarihi_iso"]
+                limit = _date_to_iso(bound)
+                if not day or (day < limit if lower else day > limit):
+                    return False
+        return True
 
     def public_filters(self) -> dict[str, str]:
         chamber = "" if self.chamber.strip().upper() == "ALL" else self.chamber
@@ -599,48 +611,66 @@ class YargitayClient:
     base_url: str = BASE_URL
 
     def health(self) -> dict[str, Any]:
-        criteria = SearchCriteria(query='"__yargitay_skill_healthcheck__"')
+        criteria = SearchCriteria(
+            case_year="2009",
+            case_first="575",
+            case_last="575",
+            decision_year="2009",
+            decision_first="1652",
+            decision_last="1652",
+            chamber="18. Hukuk Dairesi",
+        )
         result = self.search(criteria, page=1, page_size=1)
+        if not result["results"]:
+            raise YargitayError("probe_missing", "The reference decision was not found.")
+        row = result["results"][0]
+        doc = self.get_document(row["id"], refresh=True, persist=False)
+        if not all(
+            re.search(r"(?<!\d)" + re.escape(row[k]) + r"(?!\d)", doc["text"])
+            for k in ("esas_no", "karar_no")
+        ):
+            raise YargitayError("probe_mismatch", "Decision text does not match search metadata.")
         return {
             "ok": True,
-            "source": "yargitay",
+            "source": SOURCE,
             "client_version": VERSION,
             "status": "compatible",
             "official_base_url": self.base_url,
-            "search_endpoint": SEARCH_PATH,
             "checked_at": _utc_now(),
-            "response_schema_valid": result["total"] >= 0,
+            "document_id": row["id"],
+            "response_schema_valid": True,
+            "full_text_checked": True,
         }
 
-    def search(
-        self, criteria: SearchCriteria, *, page: int, page_size: int
-    ) -> dict[str, Any]:
+    def search(self, criteria: SearchCriteria, *, page: int, page_size: int) -> dict[str, Any]:
         criteria.validate()
         _validate_pagination(page, page_size)
         request_data = criteria.api_fields()
         request_data.update({"pageSize": page_size, "pageNumber": page})
-        response = self.transport.request_json(
-            "POST", SEARCH_PATH, payload={"data": request_data}
-        )
+        response = self.transport.request_json("POST", SEARCH_PATH, payload={"data": request_data})
         inner = _require_mapping(response.get("data"), "data")
-        rows = inner.get("data")
-        total = inner.get("recordsTotal")
-        if not isinstance(rows, list) or not isinstance(total, int):
+        rows = inner.get("emsalKararList")
+        total = inner.get("total")
+        if not isinstance(rows, list) or type(total) is not int or total < len(rows):
             raise YargitayError(
                 "schema_changed",
                 "The official search response no longer has the expected schema.",
-                details={"expected": "data.data[] and data.recordsTotal"},
+                details={"expected": "data.emsalKararList[] and data.total"},
             )
-        results = [_normalize_result(row, self.base_url) for row in rows]
+        normalized = [_normalize_result(row, self.base_url) for row in rows]
+        results = [row for row in normalized if criteria.matches(row)]
         return {
             "ok": True,
-            "source": "yargitay",
+            "source": SOURCE,
             "official_base_url": self.base_url,
             "query": criteria.query,
             "filters": criteria.public_filters(),
             "page": page,
             "page_size": page_size,
             "total": total,
+            "total_scope": "before_local_filters",
+            "scanned": len(rows),
+            "returned": len(results),
             "has_more": page * page_size < total,
             "results": results,
         }
@@ -654,35 +684,36 @@ class YargitayClient:
         max_pages: int = DEFAULT_MAX_PAGES,
     ) -> dict[str, Any]:
         if max_results < 1:
-            raise YargitayError(
-                "invalid_arguments", "max_results must be at least 1."
-            )
+            raise YargitayError("invalid_arguments", "max_results must be at least 1.")
         if max_pages < 1:
-            raise YargitayError(
-                "invalid_arguments", "max_pages must be at least 1."
-            )
+            raise YargitayError("invalid_arguments", "max_pages must be at least 1.")
         _validate_pagination(1, page_size)
         results: list[dict[str, Any]] = []
         seen: set[str] = set()
         page = 1
         pages_fetched = 0
+        scanned = 0
         total = 0
 
         stop_reason = "result_limit"
         while len(results) < max_results and page <= max_pages:
             batch = self.search(criteria, page=page, page_size=page_size)
             pages_fetched += 1
+            scanned += batch["scanned"]
             total = batch["total"]
             rows = batch["results"]
-            for row in rows:
+            for position, row in enumerate(rows, 1):
                 document_id = row["id"]
                 if document_id not in seen:
                     seen.add(document_id)
                     results.append(row)
                     if len(results) >= max_results:
                         break
-            if not rows or not batch["has_more"]:
-                stop_reason = "no_results" if not rows else "source_exhausted"
+            if len(results) >= max_results and (batch["has_more"] or position < len(rows)):
+                stop_reason = "result_limit"
+                break
+            if not batch["scanned"] or not batch["has_more"]:
+                stop_reason = "no_results" if not total else "source_exhausted"
                 break
             page += 1
         else:
@@ -691,41 +722,62 @@ class YargitayClient:
 
         return {
             "ok": True,
-            "source": "yargitay",
+            "source": SOURCE,
             "official_base_url": self.base_url,
             "query": criteria.query,
             "filters": criteria.public_filters(),
             "total": total,
             "returned": len(results),
+            "scanned": scanned,
+            "total_scope": "before_local_filters",
             "pages_fetched": pages_fetched,
             "max_results": max_results,
             "max_pages": max_pages,
-            "truncated": len(results) < total,
+            "truncated": scanned < total or stop_reason == "result_limit",
             "stop_reason": stop_reason,
             "results": results,
         }
 
-    def get_document(self, document_id: str, *, refresh: bool = False) -> dict[str, Any]:
-        if not re.fullmatch(r"\d+", document_id):
+    def get_document(
+        self, document_id: str, *, refresh: bool = False, persist: bool = True
+    ) -> dict[str, Any]:
+        if re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", document_id):
             raise YargitayError(
-                "invalid_arguments", "document_id must contain digits only."
+                "different_identifier",
+                "Use chamber and E/K to resolve a Bedesten ID.",
+                details={
+                    "official_url": "https://karararama.yargitay.gov.tr/kararlar/" + document_id
+                },
             )
+        if not re.fullmatch(r"[0-9]+", document_id):
+            raise YargitayError("invalid_arguments", "document_id must contain digits only.")
         if not refresh:
             cached = self.cache.get(document_id)
-            if cached is not None:
+            if (
+                cached is not None
+                and cached.get("document_id") == document_id
+                and cached.get("source") == SOURCE
+                and cached.get("ok") is True
+                and isinstance(cached.get("text"), str)
+                and cached["text"].strip()
+            ):
                 result = dict(cached)
                 result["cache"] = "hit"
                 return result
 
         response = self.transport.request_json(
-            "GET", DOCUMENT_PATH, params={"id": document_id}
+            "POST", DOCUMENT_PATH, payload={"data": {"documentId": document_id}}
         )
-        document_html = response.get("data")
-        if not isinstance(document_html, str):
-            raise YargitayError(
-                "schema_changed",
-                "The official document response no longer contains HTML in data.",
+        data = _require_mapping(response.get("data"), "data")
+        content = data.get("content")
+        if data.get("mimeType") != "text/html" or not isinstance(content, str):
+            raise YargitayError("schema_changed", "Expected a base64 HTML decision.")
+        try:
+            document_html = base64.b64decode("".join(content.split()), validate=True).decode(
+                "utf-8-sig"
             )
+        except (ValueError, binascii.Error) as exc:
+            raise YargitayError("schema_changed", "Invalid decision encoding.") from exc
         parser = DecisionHtmlParser()
         parser.feed(document_html)
         text = parser.text()
@@ -738,14 +790,15 @@ class YargitayClient:
         result: dict[str, Any] = {
             "cache_version": CACHE_VERSION,
             "ok": True,
-            "source": "yargitay",
+            "source": SOURCE,
             "document_id": document_id,
-            "official_source_url": _document_url(self.base_url, document_id),
+            "source_method": "POST",
+            "official_source_url": _document_url(self.base_url),
             "retrieved_at": _utc_now(),
             "official_source_retrieved": True,
             "text": text,
         }
-        cache_written = self.cache.put(document_id, result)
+        cache_written = persist and self.cache.put(document_id, result)
         result["cache"] = "miss" if cache_written else "disabled_or_write_failed"
         return result
 
@@ -753,18 +806,21 @@ class YargitayClient:
 def _normalize_result(row: Any, base_url: str) -> dict[str, Any]:
     if not isinstance(row, dict):
         raise YargitayError("schema_changed", "A search result is not an object.")
-    document_id = str(row.get("id", "")).strip()
-    if not document_id:
+    if _require_mapping(row.get("itemType"), "itemType").get("name") != "YARGITAYKARARI":
+        raise YargitayError("schema_changed", "Unexpected court type.")
+    document_id = str(row.get("documentId", "")).strip()
+    if not re.fullmatch(r"[0-9]+", document_id):
         raise YargitayError("schema_changed", "A search result has no document ID.")
-    raw_date = _optional_string(row.get("kararTarihi"))
+    raw_date = _optional_string(row.get("kararTarihiStr"))
     return {
         "id": document_id,
-        "daire": _optional_string(row.get("daire")),
+        "daire": _optional_string(row.get("birimAdi")),
         "esas_no": _optional_string(row.get("esasNo")),
         "karar_no": _optional_string(row.get("kararNo")),
         "karar_tarihi": raw_date,
         "karar_tarihi_iso": _date_to_iso(raw_date),
-        "official_source_url": _document_url(base_url, document_id),
+        "source_method": "POST",
+        "official_source_url": _document_url(base_url),
     }
 
 
@@ -781,9 +837,8 @@ def _date_to_iso(value: str | None) -> str | None:
         return None
 
 
-def _document_url(base_url: str, document_id: str) -> str:
-    query = urllib.parse.urlencode({"id": document_id})
-    return f"{base_url.rstrip('/')}{DOCUMENT_PATH}?{query}"
+def _document_url(base_url: str) -> str:
+    return f"{base_url.rstrip('/')}{DOCUMENT_PATH}"
 
 
 def _require_mapping(value: Any, name: str) -> Mapping[str, Any]:
@@ -803,9 +858,7 @@ def _validate_pagination(page: int, page_size: int) -> None:
         )
 
 
-def _validate_number_range(
-    name: str, year: str, first: str, last: str
-) -> None:
+def _validate_number_range(name: str, year: str, first: str, last: str) -> None:
     values = (year, first, last)
     if any(values) and not all(values):
         raise YargitayError(
@@ -843,9 +896,7 @@ def _official_error_from_response(
         return None
 
     official_code = _metadata_text(metadata.get("FMC"))
-    official_message = _metadata_text(metadata.get("FMTE")) or _metadata_text(
-        metadata.get("FMU")
-    )
+    official_message = _metadata_text(metadata.get("FMTE")) or _metadata_text(metadata.get("FMU"))
     searchable = f"{official_code} {official_message}".casefold()
     details = {
         key: value
@@ -876,7 +927,7 @@ def _official_error_from_response(
     ):
         return YargitayError(
             "rate_limited",
-            "The official Yargitay website applied an access limit.",
+            "The official Ministry of Justice Bedesten service applied an access limit.",
             retryable=True,
             details=details,
         )
@@ -913,7 +964,7 @@ def _official_error_from_response(
 
     return YargitayError(
         "upstream_error",
-        "The official Yargitay website returned a temporary error envelope.",
+        "The official Ministry of Justice Bedesten service returned a temporary error envelope.",
         retryable=True,
         details=details,
     )
@@ -945,7 +996,7 @@ def default_cache_dir() -> Path:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = JsonArgumentParser(
-        description="Search and retrieve decisions from the official Yargitay website."
+        description="Search and retrieve decisions from the official Ministry of Justice Bedesten service."
     )
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     parser.add_argument("--min-interval", type=float, default=DEFAULT_MIN_INTERVAL)
@@ -1003,16 +1054,10 @@ def _criteria_from_args(args: argparse.Namespace) -> SearchCriteria:
 
 
 def run(args: argparse.Namespace) -> dict[str, Any]:
-    if (
-        args.timeout <= 0
-        or args.min_interval < 0
-        or args.max_retries < 0
-        or args.retry_base < 0
-    ):
+    if args.timeout <= 0 or args.min_interval < 0 or args.max_retries < 0 or args.retry_base < 0:
         raise YargitayError(
             "invalid_arguments",
-            "timeout must be positive; intervals, retry counts, and retry base "
-            "cannot be negative.",
+            "timeout must be positive; intervals, retry counts, and retry base cannot be negative.",
         )
     config = ClientConfig(
         timeout=args.timeout,
@@ -1026,9 +1071,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "health":
         return client.health()
     if args.command == "search":
-        return client.search(
-            _criteria_from_args(args), page=args.page, page_size=args.page_size
-        )
+        return client.search(_criteria_from_args(args), page=args.page, page_size=args.page_size)
     if args.command == "search-all":
         return client.search_all(
             _criteria_from_args(args),

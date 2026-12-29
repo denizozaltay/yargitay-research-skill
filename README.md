@@ -3,7 +3,7 @@
 Adalet Bakanlığı Bedesten servisindeki Yargıtay kararları üzerinde kapsamlı, iteratif ve doğrulanabilir
 içtihat araştırması yapmayı agent'a öğreten taşınabilir bir Agent Skill.
 
-Güncel istemci sürümü: **2.1.0**
+Güncel istemci sürümü: **2.1.1**
 
 Bu proje bir karar listesi veya hukuk yorumu servisi değildir. Skill araştırma
 stratejisini tanımlar; beraberindeki Python istemcisi yalnızca resmî kaynaktan
@@ -89,9 +89,21 @@ ve satır sonları tek boşluk sayılır. Komut satırı geçmişine hassas meti
 | MISMATCH | Adayın metni, üst verisi veya verilen künye alanlarından biri çelişiyor. |
 | QUOTE_NOT_FOUND | Künye eşleşti, verilen ifade birebir bulunamadı. |
 | NOT_FOUND | Yapılan aramalarda tam künye bulunamadı. |
-| AMBIGUOUS | Aday tekil değil, başka daireye ait veya tarama eksik. |
-| NEEDS_REVIEW | Başlık ya da karar tarihi güvenle ayrıştırılamadı. |
+| AMBIGUOUS | Metinler farklı, adaylar belirsiz veya tarama eksik. |
+| NEEDS_REVIEW | Başlık, bileşik Esas veya karar tarihi elle kontrol edilmeli. |
 | UNAVAILABLE | Erişim, şema veya veri alma hatası oluştu. |
+
+Tek bir metin seçilebildiğinde alıntı sonucu `checks.quote` alanında gösterilir.
+Künye uyuşmazlığı veya inceleme gereksinimi önceliklidir. Bu sırada bulunamayan
+alıntı `warnings` içinde `QUOTE_NOT_FOUND` olarak da görünür.
+Kısa Esas ile başlıktaki bileşik numara karşılaşırsa `COMPOSITE_ESAS` uyarısı
+verilir. Özgün künyeyi koruyun ve tam numarayı kontrol edin.
+
+Aynı künyede en fazla beş farklı belgenin çıkarılmış metni birebir karşılaştırılır.
+Eşit metinlerin kimlikleri `identical_document_ids` alanında yer alır.
+Metinler farklıysa veya sınır aşılırsa `AMBIGUOUS` döner. Kaynağını bildiğiniz
+bir belgeyi `--document-id` ile seçebilirsiniz. Bu durumda yalnız seçilen
+metin incelenir, bütün adaylar `candidates` içinde kalır.
 
 Yalnızca `verified: true` mekanik doğrulamayı gösterir. `ok: true` ve çıkış
 kodu 0, kontrolün tamamlandığını bildirir. Teknik hatalarda ve geçersiz

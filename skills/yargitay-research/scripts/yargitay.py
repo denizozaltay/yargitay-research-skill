@@ -39,7 +39,8 @@ MAX_PAGE_SIZE = 100
 DEFAULT_MAX_RESULTS = 100
 DEFAULT_MAX_PAGES = 50
 CACHE_VERSION = 2
-VERSION = "2.1.0"
+VERSION = "2.1.1"
+MAX_VERIFY_DOCUMENTS = 5
 RATE_LIMIT_STATE_FILENAME = ".request-rate-limit"
 USER_AGENT = f"yargitay-research-skill/{VERSION} (+public legal research client)"
 
@@ -838,10 +839,17 @@ def _decision_identity(text: str) -> dict[str, str | None]:
         text[:350],
         re.I,
     )
+    dissent = re.search(
+        r"^[ \t\-:–]*(?:k[ \t]*a[ \t]*r[ \t]*ş[ \t]*ı[ \t]*o[ \t]*y"
+        r"(?:[ \t]+(?:yazısı|gerekçesi|şerhi))?|muhalefet[ \t]+şerhi)[ \t\-:–.]*\r?$",
+        text,
+        re.I | re.M,
+    )
+    end = dissent.start() if dissent else len(text)
     closing = re.search(
         r"(?<!\d)(\d{1,2})[./](\d{1,2})[./](\d{4})\s+"
-        r"(?:tarihinde|gününde|günü)\s+[^.!?]{0,100}karar\s+verildi[.\s]*\Z",
-        text[-400:],
+        r"(?:tarihinde|gününde|günü),?\s+[^.!?]{0,100}karar\s+verildi[.\s]*\Z",
+        text[max(0, end - 400) : end],
         re.I,
     )
     day = None
@@ -875,6 +883,7 @@ def verify(client: YargitayClient, args: argparse.Namespace) -> dict[str, Any]:
     case = _citation_fields(args.esas, "case")
     decision = _citation_fields(args.karar, "decision")
     attempts = []
+    warnings: list[str] = []
     result: dict[str, Any] = {
         "source": SOURCE,
         "client_version": VERSION,
@@ -887,6 +896,7 @@ def verify(client: YargitayClient, args: argparse.Namespace) -> dict[str, Any]:
             "document_id": args.document_id,
         },
         "searches": attempts,
+        "warnings": warnings,
         "full_text_checked": False,
     }
 
@@ -960,13 +970,36 @@ def verify(client: YargitayClient, args: argparse.Namespace) -> dict[str, Any]:
             r
             for r in rows
             if _chamber_name(r["daire"] or "") == chamber
-            and _number_candidate(r["esas_no"], args.esas)
+            and (
+                _number_candidate(r["esas_no"], args.esas)
+                or _number_candidate(args.esas, r["esas_no"])
+            )
             and r["karar_no"] == args.karar
         ]
-        if len(exact) != 1:
-            return finish("AMBIGUOUS", reason="no_unique_exact_match")
+        if not exact:
+            return finish("AMBIGUOUS", reason="no_exact_match")
+        ids = list(dict.fromkeys(r["id"] for r in exact))
+        if len(ids) > 1 and args.document_id:
+            if args.document_id not in ids:
+                return finish(
+                    "MISMATCH", checks={"document_id": False}, reason="unknown_document_id"
+                )
+            exact = [r for r in exact if r["id"] == args.document_id]
+            ids = [args.document_id]
+            warnings.append("SELECTED_BY_ID")
+        if len(ids) > MAX_VERIFY_DOCUMENTS:
+            return finish("AMBIGUOUS", reason="document_limit")
         row = exact[0]
         doc = client.get_document(row["id"], refresh=True, persist=False)
+        if len(ids) > 1:
+            for other_id in ids[1:]:
+                other = client.get_document(other_id, refresh=True, persist=False)
+                if other["text"] != doc["text"]:
+                    return finish("AMBIGUOUS", reason="different_texts")
+            result["identical_document_ids"] = ids
+            warnings.append("IDENTICAL_DOCUMENTS")
+        if len({r["karar_tarihi"] for r in exact}) > 1:
+            warnings.append("CONFLICTING_DATES")
     except YargitayError as exc:
         if exc.code == "invalid_arguments":
             raise
@@ -996,19 +1029,42 @@ def verify(client: YargitayClient, args: argparse.Namespace) -> dict[str, Any]:
         checks["requested_date"] = (
             args.date == row["karar_tarihi"] if row["karar_tarihi_iso"] else None
         )
+    if not identity.get("esas_no"):
+        warnings.append("HEADER_NOT_PARSED")
+    elif (checks["esas"] is False and _number_candidate(args.esas, identity["esas_no"])) or (
+        checks["esas"] is True
+        and any(
+            r["esas_no"] != args.esas and _number_candidate(args.esas, r["esas_no"]) for r in exact
+        )
+    ):
+        checks["esas"] = None
+        warnings.append("COMPOSITE_ESAS")
+    if not identity["karar_tarihi"]:
+        warnings.append("DATE_NOT_PARSED")
+    if not row["karar_tarihi_iso"]:
+        warnings.append("METADATA_DATE_MISSING")
+    if "CONFLICTING_DATES" in warnings:
+        checks["date"] = None
+        if args.date:
+            checks["requested_date"] = None
     result["checks"] = checks
-    if False in checks.values():
-        return finish("MISMATCH")
-    if None in checks.values():
-        return finish("NEEDS_REVIEW")
+    mismatch = False in checks.values()
+    review = None in checks.values()
     if args.quote:
         quote = " ".join(args.quote.split())
         normalized = " ".join(text.split())
         start = normalized.find(quote)
         checks["quote"] = start >= 0
         if start < 0:
-            return finish("QUOTE_NOT_FOUND")
-        result["quote_context"] = normalized[max(0, start - 100) : start + len(quote) + 100]
+            warnings.append("QUOTE_NOT_FOUND")
+        else:
+            result["quote_context"] = normalized[max(0, start - 100) : start + len(quote) + 100]
+    if mismatch:
+        return finish("MISMATCH")
+    if review:
+        return finish("NEEDS_REVIEW")
+    if checks.get("quote") is False:
+        return finish("QUOTE_NOT_FOUND")
     return finish("VERIFIED")
 
 

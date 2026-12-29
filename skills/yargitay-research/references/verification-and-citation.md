@@ -15,6 +15,12 @@ adayları veya eksik taramayı bildir. `UNAVAILABLE` erişim veya veri hatasıd�
 `NOT_FOUND` yalnız taranan kaynakla sınırlıdır. `searches` içinde tamamlanmış
 sorguları gereksiz yere yineleme. `possible_mixed_citation` yalnızca ipucudur.
 
+Künye ve alıntı sonucunu ayrı bildir. `checks.quote` eksikse alıntı hakkında
+sonuç çıkarma. Eşleşen ifadenin karşı oyda bulunup bulunmadığını kontrol et.
+`IDENTICAL_DOCUMENTS` kayıtlarını tek karar say. `SELECTED_BY_ID` yalnızca
+belirtilen kaydı kapsar. `COMPOSITE_ESAS` durumunda aranan numarayı ve başlığı
+ayrı göster. `CONFLICTING_DATES` durumunda kayıtların tarihlerini karşılaştır.
+
 ## Doğrulama eşiği
 
 Bir karar ancak aşağıdaki şartların tamamı resmî karar kaynağından

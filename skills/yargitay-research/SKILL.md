@@ -75,6 +75,10 @@ python scripts/yargitay.py get 873957200
 `verify` checks identity and optional literal wording only. Read the full
 reasoning, identify the speaker and inspect the disposition before attributing
 any proposition to the court. Missing or ambiguous evidence must be reported.
+Inspect `warnings` and `checks.quote` even for MISMATCH and NEEDS_REVIEW.
+An absent quote check means no conclusion. A match can be in a dissent.
+Count identical documents once. Never choose an arbitrary ID to resolve differing
+texts. Preserve both the submitted and printed Esas numbers for COMPOSITE_ESAS.
 Never use a partial match as a corrected citation.
 
 A proxy_access_denied error means the environment blocked the connection.
